@@ -115,14 +115,27 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
-])
+const stats = computed(() => {
+  if (meta.metricGroups && meta.metricGroups.length) {
+    // 重构后的规范分组指标：按显式状态组计数（如设备校准的合格/不合格），
+    // 已停用等约定分组不会被位置映射误并入合格或不合格。
+    return [
+      { label: meta.metrics[0], value: total.value },
+      ...meta.metricGroups.map((group) => ({
+        label: group.label,
+        value: rows.value.filter((row) => group.statuses.includes(String(row.status))).length,
+      })),
+    ]
+  }
+  return [
+    { label: meta.metrics[0], value: total.value },
+    { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+    {
+      label: meta.metrics[2],
+      value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    },
+  ]
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,

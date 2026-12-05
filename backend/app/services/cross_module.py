@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.store import store
+from app.services import equipment_stats as eq_stats
 
 
 def _rows(module: str) -> list[dict[str, Any]]:
@@ -28,6 +29,69 @@ def _count(module: str, status: str | None = None) -> int:
 def _count_abnormal(module: str) -> int:
     rows = _rows(module)
     return sum(1 for r in rows if r.get("abnormal"))
+
+
+def _equipment_recent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """综合看板设备卡“最近记录”的公开字段形状（保持旧版字段不变）。"""
+    return [
+        {"id": e["id"], "设备名称": e.get("设备名称"),
+         "校准结果": e.get("校准结果"), "校准日期": e.get("校准日期")}
+        for e in rows[-3:]
+    ]
+
+
+def _equipment_round_summaries(equipments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """每个设备轮次用同一规范分组函数复算，供看板/年报引用核对轮次数据。"""
+    round_ids: list[str] = list(eq_stats.ROUND_META.keys())
+    round_ids.extend(
+        str(r.get(eq_stats.ROUND_FIELD)) for r in equipments if r.get(eq_stats.ROUND_FIELD)
+    )
+    summaries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for rid in round_ids:
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        rrows = [r for r in equipments if str(r.get(eq_stats.ROUND_FIELD, "")) == rid]
+        meta = dict(eq_stats.ROUND_META.get(rid, {"round_id": rid, "title": rid}))
+        if rrows:
+            stats = eq_stats.equipment_group_stats(rrows)
+            summaries.append({
+                **meta,
+                "round_id": rid,
+                "source": "equipment_calib",
+                "complete": True,
+                "record_count": len(rrows),
+                "values": eq_stats.group_counts_only(stats),
+                "groups": [{"key": g["key"], "label": g["label"], "count": g["count"]}
+                           for g in stats["groups"]],
+                "fingerprint": stats["fingerprint"],
+            })
+            continue
+        # 台账中没有的轮次（如 2025 已发布冻结轮 / 运行期登记包）：走工作流快照解析。
+        try:
+            from app.services import annual_review as workflow
+
+            detail = workflow.get_round(rid)
+        except Exception:
+            continue
+        summaries.append({
+            "round_id": rid,
+            "year": detail.get("year"),
+            "round_no": detail.get("round_no"),
+            "title": detail.get("title"),
+            "caliber_time": detail.get("caliber_time"),
+            "kind": detail.get("kind"),
+            "kind_label": detail.get("kind_label"),
+            "source": detail.get("source"),
+            "complete": detail.get("complete"),
+            "record_count": detail.get("record_count"),
+            "values": detail.get("values"),
+            "groups": detail.get("groups"),
+            "fingerprint": detail.get("fingerprint"),
+        })
+    summaries.sort(key=lambda r: (str(r.get("year", "")), int(r.get("round_no", 0) or 0), r["round_id"]))
+    return summaries
 
 
 # ── 主修复链路 ─────────────────────────────────────────────────────
@@ -354,14 +418,66 @@ def digitization_research_chain(artifact_id: str | None = None) -> dict[str, Any
 # ── 综合管理链路 ──────────────────────────────────────────────────
 
 
-def management_aggregate(year: str | None = None) -> dict[str, Any]:
-    """综合管理看板：培训、设备校准、标准、年报的聚合统计。"""
+def management_aggregate(year: str | None = None, round_id: str | None = None) -> dict[str, Any]:
+    """综合管理看板：培训、设备校准、标准、年报的聚合统计。
+
+    设备分组已重构为 :mod:`app.services.equipment_stats` 的唯一规范口径：
+    公开字段 ``total/qualified/unqualified/pending/abnormal`` 与旧口径完全一致，
+    中文状态名不变；``已停用`` 独立成组（``decommissioned``），不会被算作合格；
+    传入 ``round_id`` 时设备块改用同一轮设备记录复算。返回中新增 ``groups`` 与
+    ``rounds``，供面板按公开字段展示各组并核对年报实际入报轮次。
+    """
     training = _rows("skill_training")
     equipments = _rows("equipment_calib")
     standards = _rows("standard_reg")
     reports = _rows("annual_report")
     if year:
         reports = [r for r in reports if year in str(r.get("报告年份", ""))]
+
+    round_summaries = _equipment_round_summaries(equipments)
+
+    # ── 设备校准：唯一分组口径 ──
+    if round_id:
+        eq_rows = [r for r in equipments if str(r.get(eq_stats.ROUND_FIELD, "")) == round_id]
+        if eq_rows:
+            eq_stats_result = eq_stats.equipment_group_stats(eq_rows)
+            equipment_block = eq_stats.public_group_block(
+                eq_stats_result,
+                recent=_equipment_recent(eq_rows),
+                round_id=round_id,
+                scope="round",
+            )
+        else:
+            # 台账无该轮标记（2025 冻结轮或运行期登记包）：用工作流保存的同一轮快照复算。
+            from app.services import annual_review as workflow
+
+            detail = workflow.get_round(round_id)
+            eq_stats_result = eq_stats.equipment_group_stats(detail.get("records", []))
+            equipment_block = eq_stats.public_group_block(
+                eq_stats_result,
+                recent=[
+                    {"id": e.get("id"), "设备名称": e.get("设备名称"),
+                     "校准结果": e.get("校准结果"), "校准日期": e.get("校准日期")}
+                    for e in detail.get("records", [])[-3:]
+                ],
+                round_id=round_id,
+                scope=str(detail.get("source", "frozen_snapshot")),
+            )
+    else:
+        eq_rows = list(equipments)
+        if year:
+            eq_rows = [
+                r for r in eq_rows
+                if year in str(r.get(eq_stats.YEAR_FIELD, ""))
+                or year in str(r.get("校准日期", ""))
+            ]
+        eq_stats_result = eq_stats.equipment_group_stats(eq_rows)
+        equipment_block = eq_stats.public_group_block(
+            eq_stats_result,
+            recent=_equipment_recent(equipments),
+            scope="ledger",
+        )
+    equipment_block["rounds"] = round_summaries
 
     result: dict[str, Any] = {
         "skill_training": {
@@ -374,15 +490,7 @@ def management_aggregate(year: str | None = None) -> dict[str, Any]:
             "recent": [{"id": t["id"], "培训主题": t.get("培训主题"), "培训日期": t.get("培训日期"),
                         "考核结果": t.get("考核结果")} for t in training[-3:]],
         },
-        "equipment_calib": {
-            "total": len(equipments),
-            "qualified": sum(1 for r in equipments if r.get("status") == "合格"),
-            "unqualified": sum(1 for r in equipments if r.get("status") == "不合格"),
-            "pending": sum(1 for r in equipments if r.get("status") == "待校准"),
-            "abnormal": _count_abnormal("equipment_calib"),
-            "recent": [{"id": e["id"], "设备名称": e.get("设备名称"), "校准结果": e.get("校准结果"),
-                        "校准日期": e.get("校准日期")} for e in equipments[-3:]],
-        },
+        "equipment_calib": equipment_block,
         "standard_reg": {
             "total": len(standards),
             "current": sum(1 for r in standards if r.get("status") == "现行"),

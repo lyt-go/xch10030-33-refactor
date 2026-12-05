@@ -157,10 +157,28 @@
             <p>总计 {{ mgmtData?.skill_training?.total ?? 0 }} | 通过 {{ mgmtData?.skill_training?.passed ?? 0 }} | 需补训 {{ mgmtData?.skill_training?.need_retrain ?? 0 }}</p>
             <div v-for="t in (mgmtData?.skill_training?.recent ?? [])" :key="t.id" class="tiny-row"><span>{{ t['培训主题'] }}</span><small class="muted">{{ t['培训日期'] }}</small></div>
           </div>
-          <div class="chain-card">
+          <div class="chain-card" data-testid="equipment-panel">
             <h4>设备校准</h4>
-            <p>总计 {{ mgmtData?.equipment_calib?.total ?? 0 }} | 合格 {{ mgmtData?.equipment_calib?.qualified ?? 0 }} | 不合格 {{ mgmtData?.equipment_calib?.unqualified ?? 0 }}</p>
-            <div v-for="e in (mgmtData?.equipment_calib?.recent ?? [])" :key="e.id" class="tiny-row"><span>{{ e['设备名称'] }}</span><small class="muted">{{ e['校准结果'] }}</small></div>
+            <p data-testid="equipment-public-fields">
+              总计 {{ equipmentBlock?.total ?? 0 }} | 合格 {{ equipmentBlock?.qualified ?? 0 }} |
+              不合格 {{ equipmentBlock?.unqualified ?? 0 }} | 已停用 {{ equipmentBlock?.decommissioned ?? 0 }}
+            </p>
+            <div class="eq-group-chips" data-testid="equipment-groups">
+              <span v-for="g in (equipmentBlock?.groups ?? [])" :key="g.key"
+                    :data-testid="`equipment-group-${g.key}`"
+                    :class="['eq-group-chip', `eq-chip-${g.key}`]">{{ g.label }}：{{ g.count }}</span>
+              <span class="eq-group-chip eq-chip-abnormal" data-testid="equipment-group-abnormal">异常：{{ equipmentBlock?.abnormal ?? 0 }}</span>
+            </div>
+            <label class="eq-round-pick">
+              轮次口径
+              <select data-testid="equipment-round-select" :value="equipmentRoundId" @change="onEquipmentRoundChange">
+                <option value="">全部台账（既有口径）</option>
+                <option v-for="r in (mgmtData?.equipment_calib?.rounds ?? [])" :key="r.round_id" :value="r.round_id">
+                  {{ r.round_id }} · {{ r.year }} · 合格{{ r.values?.qualified ?? 0 }}
+                </option>
+              </select>
+            </label>
+            <div v-for="e in (equipmentBlock?.recent ?? [])" :key="e.id" class="tiny-row"><span>{{ e['设备名称'] }}</span><small class="muted">{{ e['校准结果'] }}</small></div>
           </div>
           <div class="chain-card">
             <h4>标准管理</h4>
@@ -181,7 +199,7 @@
 import { onMounted, ref } from 'vue'
 import { fetchJson } from '@/api/client'
 
-interface SimpleDict { [key: string]: unknown }
+interface SimpleDict { [key: string]: any }
 
 const health = ref<SimpleDict | null>(null)
 const healthState = ref<'loading' | 'ready' | 'error'>('loading')
@@ -202,6 +220,26 @@ const digiState = ref<'loading' | 'ready' | 'error'>('loading')
 
 const mgmtData = ref<SimpleDict | null>(null)
 const mgmtState = ref<'loading' | 'ready' | 'error'>('loading')
+
+// 设备校准卡片：默认使用综合管理接口的台账公开字段块；选择轮次后按同一轮记录复算。
+const equipmentBlock = ref<SimpleDict | null>(null)
+const equipmentRoundId = ref('')
+const equipmentLoading = ref(false)
+
+async function onEquipmentRoundChange(event: Event) {
+  const roundId = (event.target as HTMLSelectElement).value
+  equipmentRoundId.value = roundId
+  equipmentLoading.value = true
+  try {
+    const path = roundId ? `/api/cross/management?round_id=${encodeURIComponent(roundId)}` : '/api/cross/management'
+    const data = await fetchJson<SimpleDict>(path)
+    equipmentBlock.value = (data['equipment_calib'] as SimpleDict) ?? null
+  } catch {
+    // 轮次复算失败时保留上一次分组，避免面板空白。
+  } finally {
+    equipmentLoading.value = false
+  }
+}
 
 const pipelineCards = ref<{ label: string; value: number }[]>([])
 
@@ -253,7 +291,11 @@ Promise.all([
   try { digiResearch.value = dr; digiState.value = 'ready' } catch { digiState.value = 'error' }
 
   // management
-  try { mgmtData.value = mg; mgmtState.value = 'ready' } catch { mgmtState.value = 'error' }
+  try {
+    mgmtData.value = mg
+    equipmentBlock.value = (mg as SimpleDict)['equipment_calib'] as SimpleDict | null
+    mgmtState.value = 'ready'
+  } catch { mgmtState.value = 'error' }
 }).catch(() => {
   healthState.value = 'error'
   chainState.value = 'error'
@@ -359,5 +401,44 @@ onMounted(() => { /* already loaded via Promise.all */ })
   justify-content: space-between;
   font-size: 12px;
   padding: 3px 0;
+}
+.eq-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0 8px;
+}
+.eq-group-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #f1f5f9;
+  color: #334155;
+  white-space: nowrap;
+}
+.eq-chip-qualified { background: #dcfce7; border-color: #b6e7c4; color: #166534; font-weight: 600; }
+.eq-chip-unqualified { background: #fee2e2; border-color: #fecaca; color: #991b1b; font-weight: 600; }
+.eq-chip-pending { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+.eq-chip-calibrated { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
+.eq-chip-decommissioned { background: #e5e7eb; border-color: #cbd5e1; color: #374151; font-weight: 600; }
+.eq-chip-abnormal { background: #ffedd5; border-color: #fed7aa; color: #9a3412; font-weight: 600; }
+.eq-round-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.eq-round-pick select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
 }
 </style>

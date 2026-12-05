@@ -19,6 +19,8 @@ export type ModuleMeta = {
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
   metrics: string[]
+  /** 指标卡按规范状态分组计数（重构后设备校准使用，避免按状态位置误计停用/已校准）。 */
+  metricGroups?: { label: string; statuses: string[] }[]
 }
 
 export type PageResult = {

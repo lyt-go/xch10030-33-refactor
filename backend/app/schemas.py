@@ -29,3 +29,6 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 年报“审核发布”等动作可携带要真实采用的年报统计引用 id。
+    ref_id: str | None = None
+    round_id: str | None = None

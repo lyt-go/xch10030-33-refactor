@@ -99,7 +99,7 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(entry_id, payload.action.strip(), payload)
     return ActionResult(ok=entry is not None, message=message, entry=entry)
 
 
@@ -137,9 +137,36 @@ def digitize_research_chain(artifact_id: str | None = Query(default=None)) -> di
 
 
 @cross_router.get("/management")
-def management_aggregate(year: str | None = Query(default=None)) -> dict[str, Any]:
-    """综合管理看板：培训 + 设备校准 + 标准 + 年报"""
-    return cross.management_aggregate(year)
+def management_aggregate(
+    year: str | None = Query(default=None),
+    round_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """综合管理看板：培训 + 设备校准（规范分组） + 标准 + 年报。
+
+    ``round_id`` 可选：传入设备轮次编号时，设备校准块按同一轮记录复算分组，
+    公开字段名与口径不变；不传则按 equipment_calib 全量台账统计（兼容旧口径）。
+    """
+    return cross.management_aggregate(year, round_id=round_id)
+
+
+@cross_router.get("/equipment-rounds")
+def equipment_rounds(year: str | None = Query(default=None)) -> dict[str, Any]:
+    """设备校准轮次清单：每轮的规范分组统计来自同一轮设备记录。"""
+    from app.services import annual_review as workflow
+
+    items = workflow.list_rounds(year)
+    return {"items": items, "total": len(items)}
+
+
+@cross_router.get("/equipment-rounds/{round_id}")
+def equipment_round_detail(round_id: str) -> dict[str, Any]:
+    """单个设备轮次的完整记录与分组复算结果。"""
+    from app.services import annual_review as workflow
+
+    try:
+        return workflow.get_round(round_id)
+    except workflow.WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @cross_router.get("/health")

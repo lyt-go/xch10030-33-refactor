@@ -75,3 +75,43 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 综合管理统计重构与年报统计引用
+
+设备校准状态分组统一收敛到 `backend/app/services/equipment_stats.py`
+（唯一口径 `equipment_group_stats`）：公开字段 `total / qualified / unqualified /
+pending / abnormal` 的计数口径与旧版完全一致，中文状态名不变；`已停用` 固定进入
+`decommissioned` 分组，绝不计入合格；新增 `calibrated / decommissioned / groups /
+rounds / fingerprint` 为兼容追加字段。综合看板 `GET /api/cross/management` 支持
+`round_id` 参数，按同一轮设备记录复算各组；`GET /api/cross/equipment-rounds`
+列出前期初稿轮 `EQ-2026-R1`、补齐更新轮 `EQ-2026-R2` 与 2025 冻结轮
+`EQ-2025-R1`，每轮均有完整记录与分组指纹。
+
+年报“统计引用 + 外部核对 + 签页接续 + 冻结发布”工作流在
+`app/services/annual_review.py`、`app/workflow_db.py` 与
+`app/routers/annual_review.py`，前端入口为左侧导航「年报核对发布」
+（`/annual-review`）以及「年度报告」页上方的核对发布台
+（`/annual_report`，下方仍为共享工作台）。主要接口：
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /api/annual-review/state` | 轮次分组、统计引用、核对案件、培训签页、转移与补审的完整状态 |
+| `POST /api/annual-review/references` `{report_id, round_id}` | 为报告×轮次生成可查证统计引用（快照+指纹）；另有别名 `POST /api/annual_report/{id}/stats-reference`（生成并采用） |
+| `POST /api/annual-review/references/{ref_id}/recompute` | 用引用内同一轮记录复算合格/不合格/异常分组 |
+| `POST /api/annual-review/cases/{case_id}/signature-return` | 登记外部管理部门已核对培训页签字回送 |
+| `POST /api/annual-review/cases/{case_id}/calibration-update` | 对同一稿件提交更新设备轮次（含迟到合格证明） |
+| `POST /api/annual-review/cases/{case_id}/joint-submit` | 校准更新与原审核培训页回签同时提交 |
+| `POST /api/annual-review/signoffs/{signoff_id}/transfer` | 已复核培训凭据转移到更新轮次，出具不同口径时点补审 |
+| `POST /api/annual-review/reports/{id}/adopt` | 编制人沿用指定统计引用作为发布采用引用 |
+| `POST /api/annual-review/reports/{id}/publish` | 审核发布真实采用引用：复算通过后冻结来源与数值、报告置「已发布」 |
+| `POST /api/annual-review/reports/{id}/recompute` | 用已发布报告冻结的引用复算，核对实际入报轮次与各组数值 |
+
+兼容别名挂在 `/api/annual_report/{id}/...` 与 `/api/training-page-signoffs/{id}/...`；
+通用动作 `POST /api/annual_report/{id}/actions` 的 `审核发布` 同样必须携带/已选定
+统计引用（可在 body 带 `ref_id`），未选用引用时返回 `ok:false`。已发布的 2025
+年报（id=1）保留 `STAT-2025-AR01-FROZEN` 冻结引用，后续任何轮次校准都不改变其数值。
+
+场景初始数据由 `app/seed.py`（两轮 2026 设备记录、年报指针）与
+`app/workflow_db.py`（R1 引用、2025 冻结引用、外部核对案件 `EXT-2026-AR02`、
+待回送培训页凭据 `TS-2026-TR01-P1`）在首次启动时落库；工作流集合存于同一
+SQLite 的 `workflow_collections` 表，不改变 18 个业务模块的枚举与健康口径。
